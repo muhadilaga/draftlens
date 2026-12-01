@@ -28,8 +28,8 @@ import { SAMPLE_CHAMPIONS } from '@/lib/draft-engine/champions';
  */
 export default function Home() {
   const [format, setFormat] = useState<SeriesFormat>('BO3');
-  const [fearlessMode, setFearlessMode] = useState<FearlessMode>('soft');
-  const [series, setSeries] = useState<SeriesState>(() => createSeries('BO3', 'soft'));
+  const [fearlessMode, setFearlessMode] = useState<FearlessMode>('hard');
+  const [series, setSeries] = useState<SeriesState>(() => createSeries('BO3', 'hard'));
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
