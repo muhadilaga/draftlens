@@ -15,7 +15,7 @@
 // the aggregates are a typed data module for the app, imported with
 // `import aggregates from './aggregates.json'` (resolveJsonModule is
 // on). Next.js bundles the JSON only if a page imports it, and the
-// file is ~200 KB vs the 3.06 MB raw dataset — the raw dataset is
+// file is ~490 KB vs the 3.06 MB raw dataset — the raw dataset is
 // NEVER imported by client code.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -87,6 +87,7 @@ function main() {
   for (const g of games) {
     for (const side of ['blue', 'red']) {
       const team = g[`${side}_team`];
+      const other = side === 'blue' ? 'red' : 'blue';
       let e = byTeam.get(team.name);
       if (!e) {
         e = {
@@ -94,35 +95,86 @@ function main() {
           n: 0,
           picks: new Map(),
           bans: new Map(),
+          counters: new Map(),
+          kills: 0,
+          killsConceded: 0,
+          duration: 0,
         };
         byTeam.set(team.name, e);
       }
       e.n += 1;
-      for (const name of team.picks) {
+      e.kills += g.kills[side];
+      e.killsConceded += g.kills[other];
+      e.duration += g.game_length_seconds;
+      const won = g.winner === side;
+      const bump = (name) => {
+        const id = slug(name);
+        let c = e.counters.get(id);
+        if (!c) {
+          c = { id, name, picks: 0, wins: 0, bans: 0, first_picks: 0, first_bans: 0 };
+          e.counters.set(id, c);
+        }
+        return c;
+      };
+      team.picks.forEach((name, i) => {
         const id = slug(name);
         e.pool.add(id);
         const c = e.picks.get(id) ?? { name, count: 0 };
         c.count += 1;
         e.picks.set(id, c);
-      }
-      for (const name of team.bans) {
+        const cc = bump(name);
+        cc.picks += 1;
+        if (won) cc.wins += 1;
+        if (i === 0) cc.first_picks += 1;
+      });
+      team.bans.forEach((name, i) => {
         const id = slug(name);
         const c = e.bans.get(id) ?? { name, count: 0 };
         c.count += 1;
         e.bans.set(id, c);
-      }
+        const cc = bump(name);
+        cc.bans += 1;
+        if (i === 0) cc.first_bans += 1;
+      });
     }
   }
   const teams = [...byTeam.entries()]
-    .map(([name, e]) => ({
-      name,
-      kind: 'team',
-      pool_depth: e.pool.size,
-      pool: [...e.pool].sort(),
-      n: e.n,
-      top_picks: topCounts(e.picks, 5),
-      top_bans: topCounts(e.bans, 5),
-    }))
+    .map(([name, e]) => {
+      // Union of top 5 by picks / bans / first-picks / first-bans.
+      const counters = [...e.counters.values()].map((c) => ({
+        ...c,
+        win_rate: c.picks === 0 ? null : c.wins / c.picks,
+        n: e.n,
+        n_picks: c.picks,
+      }));
+      const keep = new Map();
+      const take = (rows) => {
+        for (const r of rows.slice(0, 5)) keep.set(r.id, r);
+      };
+      // Every sort ends with a name tie-break so the top-5 cut is
+      // deterministic (identical to src/lib/analytics/index.ts, whose
+      // input order differs — sorted list vs this Map insertion order).
+      take([...counters].sort((a, b) => b.picks - a.picks || b.bans - a.bans || a.name.localeCompare(b.name)));
+      take([...counters].sort((a, b) => b.bans - a.bans || b.picks - a.picks || a.name.localeCompare(b.name)));
+      take([...counters].sort((a, b) => b.first_picks - a.first_picks || b.picks - a.picks || a.name.localeCompare(b.name)));
+      take([...counters].sort((a, b) => b.first_bans - a.first_bans || b.bans - a.bans || a.name.localeCompare(b.name)));
+      const champion_counters = [...keep.values()].sort(
+        (a, b) => b.picks - a.picks || b.bans - a.bans || a.name.localeCompare(b.name),
+      );
+      return {
+        name,
+        kind: 'team',
+        pool_depth: e.pool.size,
+        pool: [...e.pool].sort(),
+        n: e.n,
+        top_picks: topCounts(e.picks, 5),
+        top_bans: topCounts(e.bans, 5),
+        avg_kills: rate(e.kills, e.n),
+        avg_kills_conceded: rate(e.killsConceded, e.n),
+        avg_duration_seconds: rate(e.duration, e.n),
+        champion_counters,
+      };
+    })
     .sort((a, b) => b.pool_depth - a.pool_depth || a.name.localeCompare(b.name));
 
   // --- per-player ---
@@ -220,6 +272,73 @@ function main() {
     }))
     .sort((a, b) => a.patch.localeCompare(b.patch));
 
+  // --- macro context (whole sample) ---
+  const macro_overall = {
+    avg_duration_seconds: rate(
+      games.reduce((a, g) => a + g.game_length_seconds, 0),
+      n,
+    ),
+    avg_kills_per_game: rate(
+      games.reduce((a, g) => a + g.kills.blue + g.kills.red, 0),
+      n,
+    ),
+    n,
+  };
+
+  // --- macro per game number inside a series ---
+  const byGameNo = new Map();
+  for (const g of games) {
+    let e = byGameNo.get(g.game_in_series);
+    if (!e) {
+      e = { games: 0, blue_wins: 0, duration: 0, kills: 0 };
+      byGameNo.set(g.game_in_series, e);
+    }
+    e.games += 1;
+    if (g.winner === 'blue') e.blue_wins += 1;
+    e.duration += g.game_length_seconds;
+    e.kills += g.kills.blue + g.kills.red;
+  }
+  const macro_by_game_in_series = [...byGameNo.entries()]
+    .map(([game_in_series, e]) => ({
+      game_in_series,
+      games: e.games,
+      blue_wins: e.blue_wins,
+      blue_win_rate: rate(e.blue_wins, e.games),
+      avg_duration_seconds: rate(e.duration, e.games),
+      avg_kills_per_game: rate(e.kills, e.games),
+    }))
+    .sort((a, b) => a.game_in_series - b.game_in_series);
+
+  // --- Fearless pool narrowing: cumulative distinct champions per series ---
+  const bySeries = new Map();
+  for (const g of games) {
+    const list = bySeries.get(g.series_id) ?? [];
+    list.push(g);
+    bySeries.set(g.series_id, list);
+  }
+  const poolSums = new Map();
+  for (const seriesGames of bySeries.values()) {
+    const sorted = [...seriesGames].sort((a, b) => a.game_in_series - b.game_in_series);
+    const seen = new Set();
+    for (const g of sorted) {
+      for (const side of ['blue', 'red']) {
+        for (const name of g[`${side}_team`].picks) seen.add(name);
+      }
+      const e = poolSums.get(g.game_in_series) ?? { total: 0, n_series: 0 };
+      e.total += seen.size;
+      e.n_series += 1;
+      poolSums.set(g.game_in_series, e);
+    }
+  }
+  const fearless_pool = [...poolSums.entries()]
+    .map(([game_in_series, e]) => ({
+      game_in_series,
+      avg_cumulative_champions_used: rate(e.total, e.n_series),
+      max_possible: 10 * game_in_series,
+      n_series: e.n_series,
+    }))
+    .sort((a, b) => a.game_in_series - b.game_in_series);
+
   const dates = games.map((g) => g.date.slice(0, 10)).sort();
   const aggregates = {
     meta: {
@@ -239,6 +358,9 @@ function main() {
     players,
     roles,
     patches,
+    macro_overall,
+    macro_by_game_in_series,
+    fearless_pool,
   };
 
   writeFileSync(OUTPUT, JSON.stringify(aggregates) + '\n');

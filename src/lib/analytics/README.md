@@ -12,13 +12,13 @@ model file (Track C).
 | --- | --- |
 | `types.ts` | Game / filter / result types. Every aggregate carries its `n`. |
 | `index.ts` | All aggregation functions + `championSlug()` + `aggregateAll()`. |
-| `aggregates.json` | Precomputed aggregates for the whole sample (generated, ~340 KB). |
+| `aggregates.json` | Precomputed aggregates for the whole sample (generated, ~490 KB). |
 | `analytics.test.ts` | Vitest suite: recomputes everything from the raw JSON and compares. |
 | `README.md` | This file. |
 
 Regenerate the precompute with `node scripts/build-analytics.mjs`
 (pure Node, no dependencies). The raw dataset (~3.06 MB) is **never**
-imported by client code — only the ~340 KB `aggregates.json` is.
+imported by client code — only the ~490 KB `aggregates.json` is.
 
 ## What is computed
 
@@ -31,6 +31,17 @@ imported by client code — only the ~340 KB `aggregates.json` is.
 - **Per-role aggregates** — `roleStats()` (pool depth + top picks per role).
 - **Per-patch aggregates** — `patchStats()` (game count + top picks/bans).
 - **Blue-side wins** — `blueWins()`.
+- **Per-team counter figures (M3)** — `teamChampionCounters(games, team)`:
+  that team's OWN picks, wins while picking, bans and slot-1 choices
+  (opponents' picks/bans in the same games are not counted). The
+  precompute stores, per team, the union of the top 5 by picks / bans /
+  first-picks / first-bans (`champion_counters`), plus mean kills,
+  mean kills conceded and mean game duration (`teamMacro()`).
+- **Macro context (M3)** — `macroOverall()` (mean duration + mean kills
+  per game), `macroByGameInSeries()` (blue win rate, mean duration and
+  mean kills per game number 1–5), `fearlessPoolNarrowing()` (mean
+  cumulative distinct champions picked in a series up to each game
+  number, vs the 10-per-game maximum).
 - **Everything at once** — `aggregateAll()` (the shape of `aggregates.json`).
 
 ## Metric definitions
@@ -46,6 +57,10 @@ banned at most once per game, so counts are also game counts).
 | `first_picks` / `first_bans` | times in slot 1 (`picks[0]` / `bans[0]`) | `n` = games in population |
 | `pool_depth` | distinct champions picked | `n` = games the team/player appears in |
 | `most_played` | champion(s) a player picked most (ties included) | `n` = games the player appears in |
+| `win_rate` (team counter) | games the team won while picking the champion / picks | `n_picks` = picks by that team (null if picks = 0) |
+| `avg_duration_seconds` / `avg_kills_per_game` | mean game length / mean total kills per game | `n` = games in population |
+| `blue_win_rate` (per game number) | blue wins at that game number / games at that game number | `games` = games at that game number |
+| `avg_cumulative_champions_used` | mean cumulative distinct champions picked in a series up to that game | `n_series` = series reaching that game |
 
 **Rule:** no rate is ever returned without its `n`. Small samples
 (n < 5) are shown as-is with their `n` — never hidden, never inflated.
@@ -82,6 +97,18 @@ characters removed — the convention shared across tracks.
 - Widest team pool: Bilibili Gaming, 101 distinct champions (n = 191 games).
 - Most games by one player: Knight, 191 games, pool 25, most-played Ryze ×22.
 - Role pools: top 69, jng 52, mid 57, bot 47, sup 48 distinct champions.
+- Macro (whole sample, n = 2,666): mean game duration 32:37 (1,956.8 s),
+  mean kills 28.6 per game. By game number: Game 1 blue win rate 53.9%
+  (n = 1,031), Game 2 59.6% (n = 913), Game 3 54.5% (n = 517), Game 4
+  52.4% (n = 145), Game 5 60.0% (n = 60).
+- Fearless pool narrowing (mean cumulative distinct champions used):
+  Game 1: 10.0 (n = 1,031 series), Game 2: 19.9 (n = 913), Game 3: 29.5
+  (n = 517), Game 4: 39.1 (n = 145), Game 5: 48.0 (n = 60) — just under
+  the 10-per-game maximum, as Hard Fearless forbids repeats in a series.
+- Counter example (Gen.G, n = 124 games): most-picked Seraphine ×21
+  (observed win rate 76.2% while picked, n = 21); most first-picked Karma
+  ×9; most-banned Orianna ×43; mean kills 16.9, mean kills conceded 11.0,
+  mean duration 32:17.
 
 ## Limitations (read before drawing conclusions)
 

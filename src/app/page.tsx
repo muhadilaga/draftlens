@@ -40,6 +40,13 @@ function pct1(x: number): string {
   return `${(x * 100).toFixed(1)}%`;
 }
 
+/** Seconds -> "m:ss", e.g. 1956.8 -> "32:37". */
+function fmtDuration(totalSeconds: number): string {
+  const m = Math.floor(totalSeconds / 60);
+  const s = Math.round(totalSeconds % 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
 /**
  * DraftLens dashboard v1 (M2, Track D).
  *
@@ -149,6 +156,85 @@ export default function Home() {
   );
   const anyFilterActive = patchFilter !== '' || teamFilter !== '';
 
+  // --- M3: counter-strategy cards (Track A) ---
+  // A champion is "available" for a counter card only if it can still
+  // be picked in the running series (methodology.md §6.2): not already
+  // used in the current game (picked or banned by either side) and not
+  // Fearless-locked for either side. In hard mode (the default) a lock
+  // covers both sides; in soft mode this is conservative — a champion
+  // locked for one side only is still treated as unavailable, because
+  // the selected opponent team is not mapped to a side. A card never
+  // recommends an unavailable champion: each ranking falls back to the
+  // next available champion, and a card type with no available
+  // champion is hidden.
+  const isChampionAvailable = (id: string): boolean =>
+    !usedInGame.has(id) &&
+    !isChampionLocked(series, id, 'blue') &&
+    !isChampionLocked(series, id, 'red');
+
+  /** Top row of `rows` by `key`, skipping unavailable champions. */
+  function topAvailable<T extends { id: string }>(rows: T[], key: (r: T) => number): T | null {
+    const sorted = [...rows].sort((a, b) => key(b) - key(a));
+    return sorted.find((r) => isChampionAvailable(r.id)) ?? null;
+  }
+
+  /** Unfiltered top row of `rows` by `key` (for the hidden-card note). */
+  function topUnfiltered<T>(rows: T[], key: (r: T) => number): T | null {
+    if (rows.length === 0) return null;
+    return [...rows].sort((a, b) => key(b) - key(a))[0];
+  }
+
+  // Team cards: every figure comes from the selected team's own
+  // champion_counters (own picks/bans only) — never from the win-rate
+  // model. Win rates shown are observed win rates while the team
+  // picked the champion, always with their n.
+  const teamCounters = teamView?.champion_counters ?? [];
+  const teamCardFirstPick = teamView ? topAvailable(teamCounters, (c) => c.first_picks) : null;
+  const teamCardMostPicked = teamView ? topAvailable(teamCounters, (c) => c.picks) : null;
+  const teamCardMostBanned = teamView ? topAvailable(teamCounters, (c) => c.bans) : null;
+  const teamCardFirstBan = teamView ? topAvailable(teamCounters, (c) => c.first_bans) : null;
+  const teamCardLowestWr = teamView
+    ? (() => {
+        const eligible = teamCounters.filter(
+          (c) => c.picks >= 5 && c.win_rate !== null && isChampionAvailable(c.id),
+        );
+        if (eligible.length === 0) return null;
+        return eligible.sort((a, b) => (a.win_rate as number) - (b.win_rate as number))[0];
+      })()
+    : null;
+  // How many "top" recommendations were hidden because their champion
+  // is unavailable in the running series.
+  const teamHiddenTopCount = teamView
+    ? (
+        [
+          (c: (typeof teamCounters)[number]) => c.first_picks,
+          (c: (typeof teamCounters)[number]) => c.picks,
+          (c: (typeof teamCounters)[number]) => c.bans,
+          (c: (typeof teamCounters)[number]) => c.first_bans,
+        ] as const
+      ).filter((key) => {
+        const top = topUnfiltered(teamCounters, key);
+        return top !== null && !isChampionAvailable(top.id);
+      }).length
+    : 0;
+
+  // Whole-sample cards (no opponent selected): same availability rule.
+  const sampleCardMostBanned = topAvailable(AGGREGATES.champions, (c) => c.bans);
+  const sampleCardMostPicked = topAvailable(AGGREGATES.champions, (c) => c.picks);
+  const sampleCardFirstPick = topAvailable(AGGREGATES.champions, (c) => c.first_picks);
+  const sampleCardFirstBan = topAvailable(AGGREGATES.champions, (c) => c.first_bans);
+  const sampleHiddenTopCount = (
+    [
+      (c: (typeof AGGREGATES.champions)[number]) => c.bans,
+      (c: (typeof AGGREGATES.champions)[number]) => c.picks,
+      (c: (typeof AGGREGATES.champions)[number]) => c.first_picks,
+      (c: (typeof AGGREGATES.champions)[number]) => c.first_bans,
+    ] as const
+  ).filter((key) => {
+    const top = topUnfiltered(AGGREGATES.champions, key);
+    return top !== null && !isChampionAvailable(top.id);
+  }).length;
+
   function newSeries(f: SeriesFormat, m: FearlessMode) {
     setFormat(f);
     setFearlessMode(m);
@@ -197,9 +283,9 @@ export default function Home() {
   };
 
   return (
-    <main className="mx-auto min-h-screen max-w-5xl p-6 font-sans dark:bg-zinc-950 dark:text-zinc-100">
+    <main className="mx-auto min-h-screen max-w-5xl p-4 font-sans sm:p-6 dark:bg-zinc-950 dark:text-zinc-100">
       <header className="mb-6">
-        <h1 className="text-3xl font-bold">DraftLens</h1>
+        <h1 className="text-2xl font-bold sm:text-3xl">DraftLens</h1>
         <p className="mt-1 text-sm text-zinc-500">
           LoL Macro Scouting &amp; Fearless Draft Command Center · Cloud9 x JetBrains 2026,
           Kategori 2
@@ -265,12 +351,12 @@ export default function Home() {
       </section>
 
       {/* Scoreboard */}
-      <section className="mb-6 grid grid-cols-3 gap-4 text-center">
-        <div className="rounded-lg bg-blue-600 p-4 text-white">
+      <section className="mb-6 grid grid-cols-3 gap-2 text-center sm:gap-4">
+        <div className="rounded-lg bg-blue-600 p-3 text-white sm:p-4">
           <div className="text-xs uppercase tracking-wide">Blue</div>
-          <div className="text-4xl font-bold">{series.seriesScore.blue}</div>
+          <div className="text-2xl font-bold sm:text-4xl">{series.seriesScore.blue}</div>
         </div>
-        <div className="flex flex-col items-center justify-center rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
+        <div className="flex flex-col items-center justify-center rounded-lg border border-zinc-200 p-2 sm:p-4 dark:border-zinc-800">
           <div className="text-sm font-semibold">Game {series.currentGameIndex + 1}</div>
           <div className="text-xs text-zinc-500">
             {over
@@ -284,9 +370,9 @@ export default function Home() {
             </div>
           )}
         </div>
-        <div className="rounded-lg bg-red-600 p-4 text-white">
+        <div className="rounded-lg bg-red-600 p-3 text-white sm:p-4">
           <div className="text-xs uppercase tracking-wide">Red</div>
-          <div className="text-4xl font-bold">{series.seriesScore.red}</div>
+          <div className="text-2xl font-bold sm:text-4xl">{series.seriesScore.red}</div>
         </div>
       </section>
 
@@ -309,10 +395,10 @@ export default function Home() {
           Dihitung dari pick Blue vs Red saat ini (model regresi logistik, draft saja — tanpa
           pemain, tim, atau jalannya game). Diperbarui setiap kali pick berubah.
         </p>
-        <div className="mt-3 grid grid-cols-2 gap-4 text-center">
+        <div className="mt-3 grid grid-cols-1 gap-2 text-center sm:grid-cols-2 sm:gap-4">
           <div className="rounded-lg bg-blue-600 p-4 text-white">
             <div className="text-xs uppercase tracking-wide">Model: Blue menang</div>
-            <div className="text-4xl font-bold">{pct1(prediction.blueWinProbability)}</div>
+            <div className="text-3xl font-bold sm:text-4xl">{pct1(prediction.blueWinProbability)}</div>
             <div className="text-xs opacity-80">
               {hasPicks ? 'berdasarkan pick saat ini' : 'belum ada pick (draft kosong)'}
             </div>
@@ -321,7 +407,7 @@ export default function Home() {
             <div className="text-xs uppercase tracking-wide text-zinc-500">
               Baseline: selalu Blue
             </div>
-            <div className="text-4xl font-bold">{pct1(BASELINE_BLUE_WIN)}</div>
+            <div className="text-3xl font-bold sm:text-4xl">{pct1(BASELINE_BLUE_WIN)}</div>
             <div className="text-xs text-zinc-500">Blue menang {BASELINE_LABEL} game pro</div>
           </div>
         </div>
@@ -370,7 +456,7 @@ export default function Home() {
       </section>
 
       {/* Boards */}
-      <section className="mb-6 grid grid-cols-2 gap-4">
+      <section className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2">
         {(['blue', 'red'] as Team[]).map((team) => (
           <div
             key={team}
@@ -740,10 +826,281 @@ export default function Home() {
         </div>
       </section>
 
+      {/* Counter-strategy cards (M3, Track A) */}
+      <section className="mb-6 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
+        <h2 className="font-semibold">Kartu counter-strategy</h2>
+        <p className="mt-1 text-xs text-zinc-500">
+          Tendensi lawan dari data pro — observasi, bukan prediksi. Setiap angka membawa n-nya.
+          Kartu hanya menampilkan champion yang masih tersedia di seri berjalan: yang sudah
+          Fearless-locked atau sudah dipakai di game ini tidak ditampilkan (methodology §6.2).
+          Angka di kartu ini adalah seluruh sampel, bukan per patch — irisan patch × tim tidak
+          tersedia di precompute. Win rate di kartu adalah win rate teramati saat tim itu
+          pick champion tersebut, bukan angka model.
+        </p>
+        <div className="mt-3">
+          <label className="block text-xs font-semibold uppercase tracking-wide text-zinc-500">
+            Lawan (opponent team)
+          </label>
+          <select
+            value={teamFilter}
+            onChange={(e) => setTeamFilter(e.target.value)}
+            className="mt-1 rounded border border-zinc-300 px-2 py-1 text-sm dark:border-zinc-700 dark:bg-zinc-900"
+          >
+            <option value="">Seluruh sampel (tanpa lawan spesifik)</option>
+            {AGGREGATES.teams.map((t) => (
+              <option key={t.name} value={t.name}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        {teamView && teamView.n < 10 && (
+          <p className="mt-3 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-200">
+            <strong>Sampel kecil:</strong> {teamView.name} hanya tampil di {teamView.n} game
+            dalam sampel — semua tendensi di bawah belum kokoh, jangan dibaca sebagai bacaan
+            yang pasti.
+          </p>
+        )}
+        {teamView && teamHiddenTopCount > 0 && (
+          <p className="mt-2 text-xs text-zinc-500">
+            {teamHiddenTopCount} rekomendasi teratas disembunyikan karena championnya sudah tidak
+            tersedia di seri berjalan (Fearless-locked / sudah dipakai di game ini) — kartu di
+            bawah memakai champion tersedia berikutnya.
+          </p>
+        )}
+        {!teamView && sampleHiddenTopCount > 0 && (
+          <p className="mt-2 text-xs text-zinc-500">
+            {sampleHiddenTopCount} rekomendasi teratas disembunyikan karena championnya sudah
+            tidak tersedia di seri berjalan (Fearless-locked / sudah dipakai di game ini) — kartu
+            di bawah memakai champion tersedia berikutnya.
+          </p>
+        )}
+        {teamView ? (
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            {teamCardFirstPick && teamCardFirstPick.first_picks > 0 && (
+              <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+                <h3 className="text-sm font-semibold">First-pick andalan</h3>
+                <p className="mt-1 text-sm">
+                  {teamView.name} first-pick {teamCardFirstPick.name} di{' '}
+                  {teamCardFirstPick.first_picks} dari {teamView.n} game mereka (
+                  {pct(teamCardFirstPick.first_picks / teamView.n)}). Saat mereka pick{' '}
+                  {teamCardFirstPick.name}, mereka teramati menang{' '}
+                  {teamCardFirstPick.win_rate !== null
+                    ? pct(teamCardFirstPick.win_rate)
+                    : '—'}{' '}
+                  (n = {teamCardFirstPick.picks} pick). Pertimbangkan ban{' '}
+                  {teamCardFirstPick.name} di Game 1.
+                </p>
+              </div>
+            )}
+            {teamCardMostPicked && (
+              <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+                <h3 className="text-sm font-semibold">Pick tersering</h3>
+                <p className="mt-1 text-sm">
+                  {teamView.name} paling sering pick {teamCardMostPicked.name}:{' '}
+                  {teamCardMostPicked.picks} kali dalam {teamView.n} game (
+                  {pct(teamCardMostPicked.picks / teamView.n)}). Saat mereka pick{' '}
+                  {teamCardMostPicked.name}, mereka teramati menang{' '}
+                  {teamCardMostPicked.win_rate !== null
+                    ? pct(teamCardMostPicked.win_rate)
+                    : '—'}{' '}
+                  (n = {teamCardMostPicked.picks} pick).
+                </p>
+              </div>
+            )}
+            {teamCardMostBanned && teamCardMostBanned.bans > 0 && (
+              <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+                <h3 className="text-sm font-semibold">Ban tersering</h3>
+                <p className="mt-1 text-sm">
+                  {teamView.name} paling sering ban {teamCardMostBanned.name}:{' '}
+                  {teamCardMostBanned.bans} kali dalam {teamView.n} game (
+                  {pct(teamCardMostBanned.bans / teamView.n)}) — {teamCardMostBanned.name}{' '}
+                  cenderung jadi target ban utama mereka.
+                </p>
+              </div>
+            )}
+            {teamCardFirstBan && teamCardFirstBan.first_bans > 0 && (
+              <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+                <h3 className="text-sm font-semibold">First-ban andalan</h3>
+                <p className="mt-1 text-sm">
+                  {teamView.name} first-ban {teamCardFirstBan.name} di{' '}
+                  {teamCardFirstBan.first_bans} dari {teamView.n} game mereka (
+                  {pct(teamCardFirstBan.first_bans / teamView.n)}).
+                </p>
+              </div>
+            )}
+            {teamCardLowestWr && teamCardLowestWr.win_rate !== null && (
+              <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+                <h3 className="text-sm font-semibold">
+                  Win rate teramati terendah saat di-pick
+                </h3>
+                <p className="mt-1 text-sm">
+                  Di antara champion yang {teamView.name} pick ≥5 kali,{' '}
+                  {teamCardLowestWr.name} punya win rate teramati terendah:{' '}
+                  {pct(teamCardLowestWr.win_rate)} (n = {teamCardLowestWr.picks} pick). Ini
+                  observasi, bukan bukti championnya lemah — lawan, side, dan patch ikut
+                  memengaruhi.
+                </p>
+              </div>
+            )}
+            <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+              <h3 className="text-sm font-semibold">Kedalaman pool</h3>
+              <p className="mt-1 text-sm">
+                {teamView.name} memakai {teamView.pool_depth} champion berbeda dalam{' '}
+                {teamView.n} game. Pool yang sempit lebih rentan terhadap ban terarah di seri
+                Fearless, karena tiap game menghilangkan 10 champion lagi.
+              </p>
+            </div>
+          </div>
+        ) : (
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            {sampleCardMostBanned && (
+              <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+                <h3 className="text-sm font-semibold">Paling sering di-ban (seluruh sampel)</h3>
+                <p className="mt-1 text-sm">
+                  {sampleCardMostBanned.name} adalah champion paling sering di-ban: di-ban{' '}
+                  {sampleCardMostBanned.bans.toLocaleString('id-ID')} dari{' '}
+                  {AGGREGATES.meta.games.toLocaleString('id-ID')} game (
+                  {pct(sampleCardMostBanned.ban_rate)}, n = {AGGREGATES.meta.games}).
+                </p>
+              </div>
+            )}
+            {sampleCardMostPicked && (
+              <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+                <h3 className="text-sm font-semibold">Paling sering di-pick (seluruh sampel)</h3>
+                <p className="mt-1 text-sm">
+                  {sampleCardMostPicked.name} paling sering di-pick:{' '}
+                  {sampleCardMostPicked.picks.toLocaleString('id-ID')} dari{' '}
+                  {AGGREGATES.meta.games.toLocaleString('id-ID')} game (
+                  {pct(sampleCardMostPicked.pick_rate)}, n = {AGGREGATES.meta.games}).
+                </p>
+              </div>
+            )}
+            {sampleCardFirstPick && sampleCardFirstPick.first_picks > 0 && (
+              <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+                <h3 className="text-sm font-semibold">First-pick teratas (seluruh sampel)</h3>
+                <p className="mt-1 text-sm">
+                  {sampleCardFirstPick.name} paling sering jadi first-pick:{' '}
+                  {sampleCardFirstPick.first_picks.toLocaleString('id-ID')} kali (n ={' '}
+                  {AGGREGATES.meta.games.toLocaleString('id-ID')} game).
+                </p>
+              </div>
+            )}
+            {sampleCardFirstBan && sampleCardFirstBan.first_bans > 0 && (
+              <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+                <h3 className="text-sm font-semibold">First-ban teratas (seluruh sampel)</h3>
+                <p className="mt-1 text-sm">
+                  {sampleCardFirstBan.name} paling sering jadi first-ban:{' '}
+                  {sampleCardFirstBan.first_bans.toLocaleString('id-ID')} kali (n ={' '}
+                  {AGGREGATES.meta.games.toLocaleString('id-ID')} game).
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Macro context (M3) — only claims the dataset supports */}
+      <section className="mb-6 rounded-lg border border-zinc-200 p-4 dark:border-zinc-800">
+        <h2 className="font-semibold">Konteks macro — dari kolom dataset saja</h2>
+        <p className="mt-1 text-xs text-zinc-500">
+          Hanya durasi game, kills, pemenang, dan nomor game dalam seri. Dataset ini tidak punya
+          kolom objective, first blood, tower, atau jungle pathing — jadi tidak ada klaim soal
+          itu di sini.
+        </p>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+            <h3 className="text-sm font-semibold">Rata-rata durasi game</h3>
+            <p className="mt-1 text-sm">
+              {fmtDuration(AGGREGATES.macro_overall.avg_duration_seconds)} menit (
+              {AGGREGATES.macro_overall.avg_duration_seconds.toFixed(0)} detik, n ={' '}
+              {AGGREGATES.macro_overall.n.toLocaleString('id-ID')} game).
+            </p>
+          </div>
+          <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+            <h3 className="text-sm font-semibold">Rata-rata kills per game</h3>
+            <p className="mt-1 text-sm">
+              {AGGREGATES.macro_overall.avg_kills_per_game.toFixed(1)} kills per game (kedua tim
+              digabung, n = {AGGREGATES.macro_overall.n.toLocaleString('id-ID')} game).
+            </p>
+          </div>
+        </div>
+        <h3 className="mt-4 text-sm font-semibold">Per nomor game dalam seri</h3>
+        <div className="mt-1 overflow-x-auto">
+          <table className="w-full min-w-[480px] text-sm">
+            <thead>
+              <tr className="border-b border-zinc-200 text-left text-xs uppercase tracking-wide text-zinc-500 dark:border-zinc-800">
+                <th className="py-1 pr-2">Game ke-</th>
+                <th className="py-1 pr-2">n game</th>
+                <th className="py-1 pr-2">Blue menang</th>
+                <th className="py-1 pr-2">Rata-rata durasi</th>
+                <th className="py-1">Rata-rata kills</th>
+              </tr>
+            </thead>
+            <tbody>
+              {AGGREGATES.macro_by_game_in_series.map((r) => (
+                <tr key={r.game_in_series} className="border-b border-zinc-100 dark:border-zinc-900">
+                  <td className="py-1 pr-2">Game {r.game_in_series}</td>
+                  <td className="py-1 pr-2">{r.games}</td>
+                  <td className="py-1 pr-2">
+                    {pct(r.blue_win_rate)} ({r.blue_wins}/{r.games})
+                  </td>
+                  <td className="py-1 pr-2">{fmtDuration(r.avg_duration_seconds)}</td>
+                  <td className="py-1">{r.avg_kills_per_game.toFixed(1)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <h3 className="mt-4 text-sm font-semibold">
+          Efek Fearless: pool menyempit seiring seri berjalan
+        </h3>
+        <div className="mt-1 overflow-x-auto">
+          <table className="w-full min-w-[480px] text-sm">
+            <thead>
+              <tr className="border-b border-zinc-200 text-left text-xs uppercase tracking-wide text-zinc-500 dark:border-zinc-800">
+                <th className="py-1 pr-2">Sampai game ke-</th>
+                <th className="py-1 pr-2">n seri</th>
+                <th className="py-1 pr-2">Rata-rata champion berbeda terpakai (kumulatif)</th>
+                <th className="py-1">Maksimum mungkin</th>
+              </tr>
+            </thead>
+            <tbody>
+              {AGGREGATES.fearless_pool.map((r) => (
+                <tr key={r.game_in_series} className="border-b border-zinc-100 dark:border-zinc-900">
+                  <td className="py-1 pr-2">Game {r.game_in_series}</td>
+                  <td className="py-1 pr-2">{r.n_series}</td>
+                  <td className="py-1 pr-2">{r.avg_cumulative_champions_used.toFixed(1)}</td>
+                  <td className="py-1">{r.max_possible}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="mt-2 text-xs text-zinc-500">
+          Di bawah Hard Fearless, champion yang sudah di-pick tidak bisa di-pick lagi di game
+          berikutnya dalam seri yang sama — rata-rata teramati di atas hampir menyentuh maksimum
+          yang mungkin (10 champion baru per game). Pengelompokan seri memakai series_id
+          turunan (lihat data/README.md): 31 dari 1.061 seri punya nomor game tak berurutan.
+        </p>
+        {teamView && (
+          <div className="mt-4 rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+            <h3 className="text-sm font-semibold">
+              {teamView.name} — kills &amp; durasi (n = {teamView.n} game)
+            </h3>
+            <p className="mt-1 text-sm">
+              Rata-rata kills: {teamView.avg_kills.toFixed(1)} per game; rata-rata kills yang
+              mereka biarkan lawan dapat: {teamView.avg_kills_conceded.toFixed(1)} per game;
+              rata-rata durasi game mereka: {fmtDuration(teamView.avg_duration_seconds)} menit.
+            </p>
+          </div>
+        )}
+      </section>
+
       <footer className="text-xs text-zinc-500">
         Sumber data: Oracle&apos;s Elixir 2026 (2.666 game, 14 Jan–14 Nov 2026, patch
         16.01–16.22; 127 game partial). Model win-rate: regresi logistik draft-only —
-        lihat docs/methodology-winrate.md untuk metodologi dan keterbatasannya.
+        lihat docs/methodology.md untuk metodologi dan keterbatasannya.
       </footer>
     </main>
   );
