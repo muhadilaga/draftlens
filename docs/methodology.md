@@ -3,7 +3,7 @@
 **Project:** DraftLens — LoL Macro Scouting & Fearless Draft Command Center
 **Hackathon:** Cloud9 x JetBrains 2026, Category 2
 **Repository:** https://github.com/muhadilaga/draftlens
-**Live demo:** [LIVE DEMO URL]
+**Live demo:** https://draftlens-virid.vercel.app/
 **Status:** final methodology write-up for the Devpost submission. It
 consolidates `docs/methodology-winrate.md`, `src/lib/analytics/README.md`,
 `data/README.md`, `docs/fearless-draft-rules.md`, and `docs/grid-access.md`.
